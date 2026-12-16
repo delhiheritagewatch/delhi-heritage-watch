@@ -435,17 +435,17 @@
 
     async function loadSites() {
       try {
-        const url = `https://api.airtable.com/v0/${BASE_ID}/Sites?filterByFormula=Published=TRUE()&sort[0][field]=Name&sort[0][direction]=asc`;
-        const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` } });
-        if (!res.ok) throw new Error(res.status);
-        const data = await res.json();
-        allSites = data.records.map(r => r.fields);
-        renderCards('all');
-        initMap();           // map uses live Airtable data
+        const records = await airtableFetchAll(
+          `https://api.airtable.com/v0/${BASE_ID}/Sites?filterByFormula=Published=TRUE()&sort[0][field]=Name&sort[0][direction]=asc`
+        );
+        allSites = records.map(r => r.fields);
       } catch(e) {
         document.getElementById('sitesGrid').innerHTML =
-          '<div class="cards-loading">Could not load sites.</div>';
+          `<div class="cards-loading">Could not load sites (${e.message}).</div>`;
+        return;
       }
+      renderCards('all');
+      try { initMap(); } catch(e) { console.error('Map failed to start', e); }  // map uses live Airtable data
     }
 
     // ── CARD RENDERING ─────────────────────────────────────────────────
@@ -514,26 +514,45 @@
     }
 
     // ── PAGINATED AIRTABLE FETCH (handles >100 records) ───────────────
+    // Results are cached in sessionStorage for 10 minutes so repeat views in one
+    // visit don't spend Airtable API calls (the free plan has a monthly cap).
     async function airtableFetchAll(baseUrl) {
+      const key = 'at:' + baseUrl;
+      try {
+        const c = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (c && Date.now() - c.t < 10 * 60 * 1000) return c.r;
+      } catch(e) {}
+
       let records = [], offset = null;
       do {
         const url = offset ? `${baseUrl}&offset=${encodeURIComponent(offset)}` : baseUrl;
         const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` } });
-        if (!res.ok) throw new Error(res.status);
+        if (!res.ok) throw new Error('Airtable ' + res.status);
         const data = await res.json();
         records = records.concat(data.records);
         offset = data.offset || null;
       } while (offset);
+
+      try { sessionStorage.setItem(key, JSON.stringify({ t: Date.now(), r: records })); } catch(e) {}
       return records;
+    }
+
+    // One Reports fetch shared by the stats counters and the photo slider
+    let _reportsPromise = null;
+    function getReports() {
+      if (!_reportsPromise) {
+        const formula = encodeURIComponent('{Status}!="Not relevant"');
+        _reportsPromise = airtableFetchAll(
+          `https://api.airtable.com/v0/${BASE_ID}/Reports?filterByFormula=${formula}&fields%5B%5D=Status&fields%5B%5D=Photo&fields%5B%5D=Site+name&fields%5B%5D=Category&fields%5B%5D=Date&sort[0][field]=Date&sort[0][direction]=desc`
+        );
+      }
+      return _reportsPromise;
     }
 
     // ── STATS ──────────────────────────────────────────────────────────
     async function loadStats() {
       try {
-        const formula = encodeURIComponent('{Status}!="Not relevant"');
-        const records = await airtableFetchAll(
-          `https://api.airtable.com/v0/${BASE_ID}/Reports?filterByFormula=${formula}&fields%5B%5D=Status`
-        );
+        const records = await getReports();
         const verified = records.filter(r => r.fields.Status === 'Moderator verified').length;
         document.getElementById('statReports').textContent   = verified || '0';
         document.getElementById('footerReports').textContent = records.length || '0';
@@ -593,10 +612,7 @@
 
     async function loadSlider() {
       try {
-        const formula = encodeURIComponent(`{Status}!="Not relevant"`);
-        const records = await airtableFetchAll(
-          `https://api.airtable.com/v0/${BASE_ID}/Reports?filterByFormula=${formula}&fields%5B%5D=Photo&fields%5B%5D=Site+name&fields%5B%5D=Category&fields%5B%5D=Date&sort[0][field]=Date&sort[0][direction]=desc`
-        );
+        const records = await getReports();
 
         // flatten: each photo from each record becomes one slide
         sliderSlides = [];
@@ -670,5 +686,3 @@
   </script>
 </body>
 </html>
-
-```
